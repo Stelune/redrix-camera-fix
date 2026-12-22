@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+*.aml
+*.dsl
+*.img
+*.swp
+*~
+.DS_Store
