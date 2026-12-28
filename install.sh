@@ -10,6 +10,7 @@ TUNING_DST="/usr/share/libcamera/ipa/simple/ov5675.yaml"
 KEEP_LEGACY_IPU6=0
 INSTALL_CCM=1
 INSTALL_CPU_SOFTISP=1
+INSTALL_V4L2_RELAY=1
 FORCE=0
 
 usage() {
@@ -22,6 +23,7 @@ HP Elite Dragonfly Chromebook (Google Redrix) Arch Linux 摄像头一键修复�
   --keep-legacy-ipu6  不自动卸载冲突的旧版 intel-ipu6-dkms / v4l2-relayd 包
   --no-ccm            不安装 OV5675 色彩校正矩阵调优文件 (ov5675.yaml)
   --no-cpu-softisp    不配置 WirePlumber LIBCAMERA_SOFTISP_MODE=cpu 规避竖线问题
+  --no-v4l2-relay     不安装微信/QQ/Telegram 等传统 V4L2 应用的按需虚拟摄像头桥接
   --force             跳过机型 (Google Redrix) / 硬件校验
   -h, --help          显示帮助
 EOF
@@ -36,6 +38,7 @@ while (($# > 0)); do
     --keep-legacy-ipu6) KEEP_LEGACY_IPU6=1 ;;
     --no-ccm)           INSTALL_CCM=0 ;;
     --no-cpu-softisp)   INSTALL_CPU_SOFTISP=0 ;;
+    --no-v4l2-relay)    INSTALL_V4L2_RELAY=0 ;;
     --force)            FORCE=1 ;;
     -h|--help)          usage; exit 0 ;;
     *)                  err "未知参数: $1"; usage; exit 1 ;;
@@ -94,7 +97,6 @@ if ((KEEP_LEGACY_IPU6 == 0)); then
     intel-ipu6ep-camera-bin
     intel-ipu6ep-camera-hal-git
     v4l2-relayd
-    v4l2loopback-dkms
   )
   TO_REMOVE=()
   for pkg in "${LEGACY_PKGS[@]}"; do
@@ -226,6 +228,63 @@ else
   log "已跳过 WirePlumber CPU SoftISP 配置 (--no-cpu-softisp)。"
 fi
 
+# 8. 安装按需 V4L2 虚拟摄像头桥接（让微信 / QQ / Telegram / Zoom 等传统 V4L2 应用直接可用）
+if ((INSTALL_V4L2_RELAY == 1)); then
+  log "正在安装按需 V4L2 虚拟摄像头依赖 (v4l2loopback-dkms, gstreamer, gst-plugins-base, gst-python)..."
+  RELAY_PKGS=(v4l2loopback-dkms gstreamer gst-plugins-base gst-python)
+  for kern in linux linux-lts linux-zen linux-hardened; do
+    if pacman -Q "$kern" >/dev/null 2>&1; then
+      RELAY_PKGS+=("${kern}-headers")
+    fi
+  done
+  pacman -S --needed --noconfirm "${RELAY_PKGS[@]}"
+
+  cat > /etc/modules-load.d/v4l2loopback.conf <<'EOF'
+v4l2loopback
+EOF
+  chmod 0644 /etc/modules-load.d/v4l2loopback.conf
+
+  cat > /etc/modprobe.d/v4l2loopback.conf <<'EOF'
+options v4l2loopback video_nr=60 card_label="Redrix Webcam" exclusive_caps=1
+EOF
+  chmod 0644 /etc/modprobe.d/v4l2loopback.conf
+
+  if [[ ! -e /dev/video60 ]]; then
+    modprobe -r v4l2loopback 2>/dev/null || true
+    modprobe v4l2loopback video_nr=60 card_label="Redrix Webcam" exclusive_caps=1 \
+      && log "已加载 v4l2loopback 模块 (/dev/video60: Redrix Webcam)。" \
+      || warn "当前内核暂未能直接加载 v4l2loopback（可能是刚更新了内核），重启后会自动生效。"
+  fi
+
+  install -m 0755 "${SCRIPT_DIR}/scripts/redrix-v4l2-relay.py" /usr/local/bin/redrix-v4l2-relay
+  log "已安装按需桥接守护程序: /usr/local/bin/redrix-v4l2-relay"
+
+  if [[ -n "$TARGET_USER" && "$TARGET_USER" != "root" ]]; then
+    USER_HOME="$(getent passwd "$TARGET_USER" | cut -d: -f6)"
+    USER_UID="$(id -u "$TARGET_USER")"
+    UNIT_DIR="${USER_HOME}/.config/systemd/user"
+    install -d -m 0755 -o "$TARGET_USER" -g "$TARGET_USER" \
+      "${USER_HOME}/.config" "${USER_HOME}/.config/systemd" "$UNIT_DIR"
+    install -m 0644 -o "$TARGET_USER" -g "$TARGET_USER" \
+      "${SCRIPT_DIR}/files/redrix-v4l2-relay.service" "${UNIT_DIR}/redrix-v4l2-relay.service"
+
+    if [[ -S "/run/user/${USER_UID}/bus" ]]; then
+      su - "$TARGET_USER" -c "XDG_RUNTIME_DIR=/run/user/${USER_UID} systemctl --user daemon-reload && XDG_RUNTIME_DIR=/run/user/${USER_UID} systemctl --user enable --now redrix-v4l2-relay.service" \
+        && log "已为用户 '${TARGET_USER}' 启用并启动 redrix-v4l2-relay.service。" \
+        || warn "未能立即启动 redrix-v4l2-relay.service，重启登录后会自动启动。"
+    else
+      install -d -m 0755 -o "$TARGET_USER" -g "$TARGET_USER" "${UNIT_DIR}/default.target.wants"
+      ln -sf ../redrix-v4l2-relay.service "${UNIT_DIR}/default.target.wants/redrix-v4l2-relay.service"
+      chown -h "$TARGET_USER:$TARGET_USER" "${UNIT_DIR}/default.target.wants/redrix-v4l2-relay.service"
+      log "已为用户 '${TARGET_USER}' 配置开机自启 redrix-v4l2-relay.service。"
+    fi
+  else
+    warn "未能识别普通用户名，请手动将 files/redrix-v4l2-relay.service 放到 ~/.config/systemd/user/ 并启用。"
+  fi
+else
+  log "已跳过按需 V4L2 虚拟摄像头桥接安装 (--no-v4l2-relay)。"
+fi
+
 cat <<EOF
 
 ========================================================================
@@ -240,12 +299,14 @@ if ((NEED_REBOOT == 1)); then
        dmesg | grep -iE 'ACPI.*override|ov5675|ipu6'
        cam -l
      预期看到: 1: Internal front camera (\_SB_.PCI0.I2C2.CAM0)
-  3. 在 GNOME 相机 (Snapshot)、Firefox 或 Chrome（开启 chrome://flags/#enable-webrtc-pipewire-camera）中测试画面。
+  3. 应用使用方式:
+     - GNOME 相机 / Firefox / Chrome (开启 chrome://flags/#enable-webrtc-pipewire-camera): 直接可用
+     - 微信 / QQ / Telegram / Zoom / Flatpak 应用: 在摄像头设置中选择 "Redrix Webcam" 即可（平时自动休眠 0 耗电）
 EOF
 else
   cat <<'EOF'
-  1. 当前固件 SSDT 无需覆盖，调优配置已直接生效，可立即验证:
+  1. 当前固件 SSDT 无需覆盖，调优与按需虚拟摄像头桥接已直接生效，可立即验证:
        cam -l
-  2. 在 GNOME 相机 (Snapshot)、Firefox 或 Chrome 中测试画面。
+  2. GNOME 相机 / Firefox / Chrome 可原生使用；微信 / QQ / Telegram / Zoom 请选择 "Redrix Webcam"。
 EOF
 fi

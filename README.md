@@ -13,7 +13,7 @@
 | **CPU / 内存** | 12th Gen Intel Core i7-1265U / 32 GiB |
 | **固件 (BIOS)** | `coreboot` / `Google_Redrix.14505.914.0` (`11/25/2025`) |
 | **操作系统** | Arch Linux (x86_64, rolling) |
-| **内核版本** | `linux 7.3.9.arch1-1`（纯主线 `intel-ipu6` / `intel-ipu6-isys` / `ov5675`，无需任何 DKMS） |
+| **内核版本** | `linux 7.3.9.arch1-1` / `7.3.10-arch1-1`（纯主线 `intel-ipu6` / `intel-ipu6-isys` / `ov5675`；可选 `v4l2loopback-dkms` 供传统 V4L2 应用兼容） |
 | **桌面 / 音频视频栈** | GNOME `51.2`、`pipewire 1:1.6.12-1`、`wireplumber 0.5.21-1`、`libcamera 0.7.2-4` |
 | **摄像头硬件** | Intel Alder Lake IPU6-v3 (`0000:00:05.0`, PCI `8086:465d`) + OmniVision OV5675 (`i2c-OVTI5675:00`, `SGRBG10_1X10`, 2592×1944, CSI-2 port 2) |
 | **引导器** | GRUB（同时说明了 `systemd-boot` 手动接入方式） |
@@ -22,7 +22,7 @@
 
 ## 二、问题根因与本修复包做了什么
 
-本包一次解决 Redrix 摄像头在主线 Linux 下的 **3 个独立问题**：
+本包一次解决 Redrix 摄像头在主线 Linux 下的 **4 个独立问题**：
 
 1. **固件 ACPI SSDT 端口错配导致驱动永远挂起（无法识别摄像头）**
    - 原厂 Coreboot 固件的 `SSDT` 中，`IPU0` 声明传感器接在 **CSI-2 port 2**，但 `CAM0`（`OVTI5675`）的 `EP00` `remote-endpoint` 却指向 `{ IPU0, 1, 0 }`（port 1），且 `SSDB` 中的 `link` 也写成了 `1`。
@@ -34,6 +34,12 @@
 3. **`libcamera 0.7.x` GPU SoftISP (`debayer_egl`) 画面竖线 Bug**
    - `libcamera 0.7.2` 的 GPU 软去马赛克在部分 Intel 核显分辨率下会出现一条位于画面 `x ≈ 63%` 处的细竖线。
    - 本包写入用户级 systemd drop-in `~/.config/systemd/user/wireplumber.service.d/libcamera-cpu.conf`（`Environment=LIBCAMERA_SOFTISP_MODE=cpu`），切换为 CPU SoftISP 后竖线彻底消失。
+4. **微信 (`wechat-bin`) / QQ (`linuxqq`) / Telegram / Zoom 等传统 V4L2 应用无法直接打开 IPU6 摄像头**
+   - Intel IPU6 主线驱动直接暴露的 `/dev/video0~26` 是原始 Bayer 数据，传统只认标准 `YUY2` V4L2 摄像头的软件无法直接调用（且微信 4.1 搭配 `pw-v4l2` 会因 `ARGB8888` 段错误崩溃）。
+   - 本包内置基于 `v4l2loopback` 内核事件（`V4L2_EVENT_PRI_CLIENT_USAGE`）的**全自动按需桥接守护服务** `scripts/redrix-v4l2-relay.py`（创建 `/dev/video60` `"Redrix Webcam"`，标准 `1280×720 YUY2`）：
+     - **平时闲置 0% CPU、不占物理摄像头**（GNOME 相机 / Chrome PipeWire 可照常使用）；
+     - 微信/QQ/Telegram 等一打开 `"Redrix Webcam"` 立即自动拉起 `libcamerasrc -> YUY2` 推流（自动复用 `ov5675.yaml` 色彩配置与 CPU SoftISP）；
+     - 结束通话 2 秒后自动释放物理摄像头。
 
 ---
 
@@ -45,9 +51,11 @@ redrix-camera-fix/
 ├── uninstall.sh                              # 一键回滚卸载脚本
 ├── README.md                                 # 本说明文档
 ├── scripts/
-│   └── patch_redrix_ssdt.py                  # 本机 ACPI SSDT 动态二进制修补 + CPIO 打包工具
+│   ├── patch_redrix_ssdt.py                  # 本机 ACPI SSDT 动态二进制修补 + CPIO 打包工具
+│   └── redrix-v4l2-relay.py                  # 基于 v4l2loopback 的全自动按需 V4L2 桥接守护程序
 └── files/
     ├── ov5675.yaml                           # OV5675 Simple SoftISP 色彩校正矩阵 (CCM) 配置
+    ├── redrix-v4l2-relay.service             # 用户级 systemd 服务单元（按需桥接开机自启）
     └── wireplumber-libcamera-cpu.conf        # WirePlumber 强制 CPU SoftISP 配置（消除竖线）
 ```
 
@@ -93,12 +101,14 @@ cam -l
 - `sudo ./install.sh --keep-legacy-ipu6`：保留机器上原有的 `intel-ipu6-dkms` / `v4l2-relayd` 等旧包（默认自动卸载以避免与主线驱动冲突）。
 - `sudo ./install.sh --no-ccm`：不安装 `ov5675.yaml` 色彩配置。
 - `sudo ./install.sh --no-cpu-softisp`：不写入 WirePlumber CPU SoftISP 配置（若未来 `libcamera` 新版本已修复 GPU debayer 竖线，可使用此选项）。
+- `sudo ./install.sh --no-v4l2-relay`：不安装 `v4l2loopback` 按需虚拟摄像头桥接（仅使用原生 PipeWire 摄像头的应用时可选）。
 - `sudo ./install.sh --force`：跳过机型/传感器校验。
 
-### 浏览器使用提示
+### 各应用使用提示
 
+- **微信 (`wechat-bin`) / QQ (`linuxqq`) / Telegram / Zoom / Flatpak 应用**：在音视频设置中直接选择 **`Redrix Webcam`**（`/dev/video60`）即可，平时自动休眠不耗电。可通过 `journalctl --user -u redrix-v4l2-relay -f` 查看按需启停状态。
 - **GNOME 相机 (Snapshot) / Firefox**：通过 PipeWire + Portal 原生可用，无需额外配置。
-- **Chrome / Chromium / Electron 应用**：在地址栏打开 `chrome://flags/#enable-webrtc-pipewire-camera`，设为 **Enabled** 并重启浏览器即可调用主线 `libcamera` 摄像头。
+- **Chrome / Chromium**：在地址栏打开 `chrome://flags/#enable-webrtc-pipewire-camera` 设为 **Enabled** 可原生调用 PipeWire，或直接选择 **`Redrix Webcam`**。
 
 ### systemd-boot 用户说明
 

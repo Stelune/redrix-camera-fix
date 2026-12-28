@@ -1,0 +1,13 @@
+[Unit]
+Description=On-demand V4L2 loopback camera relay for Redrix (OV5675 -> /dev/video60)
+After=wireplumber.service
+
+[Service]
+Type=simple
+Environment=LIBCAMERA_SOFTISP_MODE=cpu
+ExecStart=/usr/local/bin/redrix-v4l2-relay
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target
