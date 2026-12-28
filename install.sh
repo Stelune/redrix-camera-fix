@@ -230,8 +230,8 @@ fi
 
 # 8. 安装按需 V4L2 虚拟摄像头桥接（让微信 / QQ / Telegram / Zoom 等传统 V4L2 应用直接可用）
 if ((INSTALL_V4L2_RELAY == 1)); then
-  log "正在安装按需 V4L2 虚拟摄像头依赖 (v4l2loopback-dkms, gstreamer, gst-plugins-base, gst-python)..."
-  RELAY_PKGS=(v4l2loopback-dkms gstreamer gst-plugins-base gst-python)
+  log "正在安装按需 V4L2 虚拟摄像头依赖 (v4l2loopback-dkms, gstreamer, gst-plugins-base, gst-plugin-pipewire, gst-python)..."
+  RELAY_PKGS=(v4l2loopback-dkms gstreamer gst-plugins-base gst-plugin-pipewire gst-python)
   for kern in linux linux-lts linux-zen linux-hardened; do
     if pacman -Q "$kern" >/dev/null 2>&1; then
       RELAY_PKGS+=("${kern}-headers")

@@ -37,9 +37,9 @@
 4. **微信 (`wechat-bin`) / QQ (`linuxqq`) / Telegram / Zoom 等传统 V4L2 应用无法直接打开 IPU6 摄像头**
    - Intel IPU6 主线驱动直接暴露的 `/dev/video0~26` 是原始 Bayer 数据，传统只认标准 `YUY2` V4L2 摄像头的软件无法直接调用（且微信 4.1 搭配 `pw-v4l2` 会因 `ARGB8888` 段错误崩溃）。
    - 本包内置基于 `v4l2loopback` 内核事件（`V4L2_EVENT_PRI_CLIENT_USAGE`）的**全自动按需桥接守护服务** `scripts/redrix-v4l2-relay.py`（创建 `/dev/video60` `"Redrix Webcam"`，标准 `1280×720 YUY2`）：
-     - **平时闲置 0% CPU、不占物理摄像头**（GNOME 相机 / Chrome PipeWire 可照常使用）；
-     - 微信/QQ/Telegram 等一打开 `"Redrix Webcam"` 立即自动拉起 `libcamerasrc -> YUY2` 推流（自动复用 `ov5675.yaml` 色彩配置与 CPU SoftISP）；
-     - 结束通话 2 秒后自动释放物理摄像头。
+     - **通过 PipeWire 共享取流（`pipewiresrc`）**：由 PipeWire / WirePlumber 统一管理物理摄像头，**GNOME 相机、Chrome、Firefox、微信、QQ 可同时使用摄像头**，不会互相抢占报错；
+     - **平时闲置 0% CPU、完全释放硬件**，通话结束后 2 秒自动停止推流并熄灭摄像头指示灯（附带 `/proc` 占用看门狗兜底）；
+     - 自动复用 `ov5675.yaml` 色彩配置与 CPU SoftISP 去竖线。
 
 ---
 
